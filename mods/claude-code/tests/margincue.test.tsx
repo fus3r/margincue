@@ -1940,12 +1940,13 @@ test('on-demand review without chapter notes still offers a persistent checklist
     props: { title: 'MarginCue review', placement: 'inline', isFocused: true, bodyColumns: 100, scroll: { offset: 0, bodyRows: 12 }, view: {} },
   })
   const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /MarginCue · thinking…/ })).toBeDefined()
-  expect(await pane.find({ type: 'Text', text: /MarginCue · thinking…/ })).toBeDefined()
+  const progress = { type: 'Progress' as const, text: /MarginCue · thinking…/ }
+  expect(await ui.find(progress)).toBeDefined()
+  expect(await pane.find(progress)).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /Running…/ })).toBeUndefined()
   expect(await pane.find({ type: 'Text', text: /Running…/ })).toBeUndefined()
   await clock.advance(600)
-  expect(await ui.find({ type: 'Text', text: /MarginCue · thinking…/ })).toBeUndefined()
+  expect(await ui.find(progress)).toBeUndefined()
   await ui.unmount()
   expect(await pane.find({ key: 'cleanup_reach-unused_only' })).toBeDefined()
   await pane.press({ key: 'cleanup_reach-unused_only' })
