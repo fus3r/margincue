@@ -177,6 +177,8 @@ export type CardRowView = {
   selected: number[]
   chosen: boolean
   origin: 'model' | 'repo' | 'lens' | 'agent'
+  /** The draft's exact name for a repository choice. */
+  repoName?: string
   unit?: string
   lens?: string
   learned?: true
@@ -261,6 +263,7 @@ export type Assets = {
   expertSystem?: string
   sheetSystem?: string
   cardSystem?: string
+  cardAutoSystem?: string
   sketchSystem?: string
   blanksProtocol?: string
 }

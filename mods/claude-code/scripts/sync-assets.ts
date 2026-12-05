@@ -32,7 +32,13 @@ const bundles = ['general', 'ml-research', 'system-design'].map((profile) =>
 const expertSystem = readFileSync(join(repo, 'prompts', 'system.v2.md'), 'utf8')
 const sheetSystem = readFileSync(join(repo, 'bench', 'sheet', 'product', 'sheet-prompt.md'), 'utf8').trim()
 const prompt = (name: string) => readFileSync(join(repo, 'prompts', name), 'utf8').trim()
-const cardSystem = prompt('card.md')
+const cardTemplate = prompt('card.md')
+// Both card prompts share the same rules. English examples belong to English mode.
+const cardPrompt = (mode: 'en' | 'auto') => cardTemplate
+  .replace(/<!-- (en|auto) -->([\s\S]*?)<!-- \/\1 -->/g, (_, tag, block) => tag === mode ? block : '')
+  .trim()
+const cardSystem = cardPrompt('en')
+const cardAutoSystem = cardPrompt('auto')
 const sketchSystem = prompt('sketch.md')
 const blanksProtocol = prompt('blanks.md')
 
@@ -41,7 +47,7 @@ const body = [
   '// Do not edit: change the sources and run `node mods/claude-code/scripts/sync-assets.ts`.',
   "import type { Assets } from '../core/types'",
   '',
-  `export const ASSETS: Assets = ${JSON.stringify({ system, profiles, expertSystem, sheetSystem, cardSystem, sketchSystem, blanksProtocol, chapters, bundles }, null, 2)}`,
+  `export const ASSETS: Assets = ${JSON.stringify({ system, profiles, expertSystem, sheetSystem, cardSystem, cardAutoSystem, sketchSystem, blanksProtocol, chapters, bundles }, null, 2)}`,
   '',
 ].join('\n')
 

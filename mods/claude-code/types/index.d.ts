@@ -57,6 +57,7 @@ export type MargincueRow = {
   selected: number[]
   chosen: boolean
   origin: 'model' | 'repo' | 'lens' | 'agent'
+  repoName?: string
   unit?: string
   lens?: string
   learned?: true

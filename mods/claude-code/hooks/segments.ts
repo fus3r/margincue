@@ -2,6 +2,7 @@
 // so a layout can be measured and tested without a surface. register.tsx turns
 // segments into Text and Button elements.
 
+import { hasUnspacedScript, segmentWords } from '../core/draft-text'
 import { cells } from '../core/frame'
 
 /** A theme key (`success`, `suggestion`, …), which follows the person's theme, or a raw colour. */
@@ -161,16 +162,58 @@ export function segmentsWidth(segments: Segment[]): number {
 
 export { cells } from '../core/frame'
 
+// Japanese and Chinese line breaking: a line never starts with a closing mark nor ends with an opening one.
+const CLOSING = /^[、。，．！？：；）」』】〕〉》〙〗｝］’”…‥・ー々ゝゞヽヾ,.!?:;)\]}%]+$/u
+const OPENING = /^[（「『【〔〈《〘〖｛［‘“([{]+$/u
+
+/** A piece a line may break before, the gap that goes before it, and the segments a too-long piece splits into. */
+type Piece = { word: string; gap: string; parts?: string[] }
+
+/**
+ * The pieces a line may break between: words at spaces, and inside an unspaced script (Japanese, Chinese, Thai)
+ * the words Intl.Segmenter finds, with no gap. A closing mark stays with the piece before it and an opening mark
+ * with the piece after it.
+ */
+export function breakableWords(value: string): Piece[] {
+  const out: Piece[] = []
+  const join = (piece: Piece, segment: string, before = false) => {
+    piece.parts = before ? [segment, ...piece.parts ?? [piece.word]] : [...piece.parts ?? [piece.word], segment]
+    piece.word = before ? segment + piece.word : piece.word + segment
+  }
+  for (const word of value.split(/\s+/).filter(Boolean)) {
+    if (!hasUnspacedScript(word)) {
+      out.push({ word, gap: ' ' })
+      continue
+    }
+    let first = true
+    let open: string[] = []
+    for (const { segment } of segmentWords(word)) {
+      if (!first && !open.length && CLOSING.test(segment)) join(out[out.length - 1]!, segment)
+      else if (OPENING.test(segment)) open.push(segment)
+      else {
+        const piece: Piece = { word: segment, gap: first ? ' ' : '' }
+        for (const mark of open.reverse()) join(piece, mark, true)
+        out.push(piece)
+        first = false
+        open = []
+      }
+    }
+    if (open.length && first) out.push({ word: open.join(''), gap: ' ' })
+    else for (const mark of open) join(out[out.length - 1]!, mark)
+  }
+  return out
+}
+
 /** Words of `value` in lines: the first at most `first` cells, the others `rest`; the last line ends in an ellipsis when cut. */
 export function wrapLines(value: string, first: number, rest: number, most: number): string[] {
-  const words = value.split(/\s+/).filter(Boolean)
+  const words = breakableWords(value)
   const lines: string[] = []
   let line = ''
   let i = 0
   for (; i < words.length; i++) {
-    const word = words[i]!
+    const { word, gap } = words[i]!
     const width = lines.length ? rest : first
-    const next = line ? `${line} ${word}` : word
+    const next = line ? line + gap + word : word
     if (cells(next) <= width) {
       line = next
       continue
@@ -181,6 +224,13 @@ export function wrapLines(value: string, first: number, rest: number, most: numb
       line = ''
     }
     const room = lines.length ? rest : first
+    const { parts } = words[i]!
+    if (cells(word) > room && parts) {
+      // A mark kept with its word: past the line's room, the piece breaks at the mark rather than lose text.
+      words.splice(i, 1, ...parts.map((part, k) => ({ word: part, gap: k ? '' : gap })))
+      i--
+      continue
+    }
     if (cells(word) > room) {
       lines.push(truncate(word, room))
       if (lines.length === most) { i++; break }

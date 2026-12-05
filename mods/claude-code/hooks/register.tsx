@@ -15,7 +15,7 @@ import type { ReceiptView } from '../core/types'
 import type { MargincueBand, MargincueExpert, MargincueRow } from '../types'
 import { BLANK_CLOSE, BLANK_OPEN, parseBlanks, renderBlanks } from '../core/card'
 import type { ParsedBlank } from '../core/card'
-import { nameKey } from '../core/grounding'
+import { blankRowKey, labelKey } from '../core/grounding'
 import type { Vocabulary } from '../core/grounding'
 import { reviewOrder } from '../core/review-first'
 import type { ReviewDecision } from '../core/review-first'
@@ -24,7 +24,7 @@ import { reviewLogIO, reviewLogPath } from './review-log'
 import { ASSETS } from './assets'
 import { DARK, currentOption, layoutBandRows, paletteFor, scopeLabel, thinkingLabel } from './band'
 import type { Action, Palette, Segment } from './band'
-import { layoutReceipt, layoutSent, splitSent } from './card-view'
+import { layoutReceipt, layoutSent, sketchSvg, splitSent } from './card-view'
 import { CollapsedPaste } from './collapsed-paste'
 import { CARD_KEEP_KEY, CARD_READ_KEY, RECEIPT_DIFF_KEY, truncate } from './segments'
 import { openChoiceEdits } from './edit-opener'
@@ -699,7 +699,8 @@ function chipSummary(row: MargincueRow): string {
 }
 
 /** A name the code lacks or has in several files, as the card writes it: "Audit Log" in curly quotes. */
-const quotedName = (row: MargincueRow) => row.statement.replace(/\s+is\s+(?:the one in\s+)?\{\}\s*$/, '').replace(/^"(.*)"$/, '\u201c$1\u201d')
+const quotedName = (row: MargincueRow) => row.repoName ? `“${row.repoName}”`
+  : row.statement.replace(/\s+is\s+(?:the one in\s+)?\{\}\s*$/, '').replace(/^"(.*)"$/, '\u201c$1\u201d')
 /** A name the code has in several files (the other names the index asks about are ones it lacks). */
 const inSeveral = (row: MargincueRow) => row.origin === 'repo' && row.key.startsWith('file_')
 /** What an unanswered name says above its menu. */
@@ -754,25 +755,6 @@ function choiceChip($: $, ui: Elements[RenderSurface], row: MargincueRow) {
       {status}
     </Box>
   )
-}
-
-/**
- * The preview as a picture: the sketch's lines in a monospaced face on a panel of its own, scaled to the card's
- * width, so a line never wraps and the box drawing keeps its shape. The panel's colours follow the system's scheme.
- */
-function sketchSvg(lines: readonly string[]): { source: string; height: number } {
-  const CHAR = 7.2
-  const LINE = 16
-  const PAD = 12
-  const width = Math.ceil(Math.max(20, ...lines.map((line) => [...line].length)) * CHAR + PAD * 2)
-  const height = lines.length * LINE + PAD * 2 - 4
-  const esc = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-  const rows = lines.map((line, i) => `<text x="${PAD}" y="${PAD + 12 + i * LINE}" xml:space="preserve">${esc(line)}</text>`).join('')
-  const source = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}">` +
-    '<style>rect{fill:#f4f3ef;stroke:#e2e0da}text{font:12px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;fill:#3d3b36}' +
-    '@media (prefers-color-scheme:dark){rect{fill:#262624;stroke:#3a3936}text{fill:#d6d4cd}}</style>' +
-    `<rect x="0.5" y="0.5" width="${width - 1}" height="${height - 1}" rx="8"/>${rows}</svg>`
-  return { source, height }
 }
 
 /**
@@ -865,7 +847,8 @@ function panelQuestions(card: NonNullable<View['card']>): PanelQuestion[] {
     const labels = indexes.map((i) => `${row.options[i]}${row.origin !== 'repo' && row.selected.includes(i) ? mark : ''}`)
     if (new Set(labels).size < 2 || new Set(labels).size !== labels.length) continue
     const repo = row.origin === 'repo'
-    const name = repo ? row.statement.replace(/\s+is\s+(?:the one in\s+)?\{\}\s*$/, '') : ''
+    const name = row.repoName ? `"${row.repoName}"`
+      : repo ? row.statement.replace(/\s+is\s+(?:the one in\s+)?\{\}\s*$/, '') : ''
     // The app shows the question alone, not its header chip: a choice's label leads its question.
     const label = row.label.charAt(0).toUpperCase() + row.label.slice(1)
     const ask = row.statement.replace('{}', '…').replace(/[.:]?\s*$/, '')
@@ -1069,7 +1052,7 @@ async function openReceiptDiff($: $, id: number, index: number): Promise<void> {
   host.openingDiffs.add(key)
   try {
     const turn = receipt.edits
-    const mark = index >= receipt.yours.length ? turn.marks.get(nameKey(choice.label)) : undefined
+    const mark = index >= receipt.yours.length ? turn.marks.get(labelKey(choice.label)) : undefined
     const nextMark = mark && Math.min(Infinity, ...[...turn.marks.values()].map((other) => other.position).filter((at) => at > mark.position))
     const { found, path } = await openChoiceEdits($, turn, { ...choice, mark, nextMark }, async (input) => {
       const reply = await $.model.complete({ model: MODEL, effort: EFFORT, timeoutMs: TIMEOUT_MS, maxTokens: 160,
@@ -1127,7 +1110,7 @@ function noteEditMarks(source: string, blanks: ParsedBlank[], currentTurn = fals
   const beforeBoundary = host.settings.audit ? /[\n⟧]|[.!?](?=\s|$)/ : /[\n⟧]/
   const afterBoundary = host.settings.audit ? /[\n⟦]|[.!?](?=\s|$)/ : /[\n⟦]/
   for (const blank of blanks) {
-    const name = nameKey(blank.label)
+    const name = labelKey(blank.label)
     if ((!currentTurn && host.blankOld.has(blankKey(blank))) || turn.marks.get(name)?.choice === blank.choice) continue
     const before = source.slice(Math.max(0, blank.start - 160), blank.start).split(beforeBoundary).at(-1) ?? ''
     const after = source.slice(blank.end, blank.end + 160).split(afterBoundary)[0] ?? ''
@@ -1161,7 +1144,7 @@ function noteBlank($: $, blank: Pick<ParsedBlank, 'label' | 'choice' | 'alternat
 /** What a blank reads now: the person's switch, during or after the turn. */
 function blankValue(blank: ParsedBlank): string | undefined {
   const card = host.view?.card
-  const key = `blank_${nameKey(blank.label)}`.slice(0, 40)
+  const key = blankRowKey(blank.label)
   const row = card?.rows.find((entry) => entry.key === key)
   if (!card || !row) return undefined
   return row.options[(card.stage === 'turn' ? row.selected : row.defaults)[0] ?? 0]

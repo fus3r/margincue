@@ -1243,6 +1243,36 @@ test('language defaults to English and auto persists across sessions', async ($,
   await auto.unmount()
 })
 
+for (const read of ['auto', 'key'] as const) {
+  test(`a Japanese draft renders a Japanese card in ${read} reading mode`, async ($, on) => {
+    const draft = 'READMEの手順を日本語に直して、スクリーンショットも新しくしてください'
+    const { clock, calls, store } = world(on, async (_prompt, system) => {
+      expect(JSON.stringify(system)).toContain('Japanese (日本語)')
+      return [
+        'read | READMEの手順を日本語に訳し、スクリーンショットも撮り直します。',
+        'kind | change',
+        'row | scope | 範囲 | one | {}を更新する | 手順にある画像 | すべての画像',
+      ].join('\n')
+    })
+    store.set('settings', { read, language: 'auto', sketch: false })
+    await $.session.start({ cwd: '/project', surface: 'terminal', isInteractive: true })
+    await composer($).edit(edit('', draft))
+    await clock.advance(1000)
+    await clock.settle()
+    const ui = await $.ui.mount(WIDE)
+    if (read === 'key') {
+      expect(calls).toHaveLength(0)
+      await ui.press({ key: 'card-read' })
+      await clock.settle()
+    }
+    expect(calls).toHaveLength(1)
+    expect(calls[0]).toContain(draft)
+    expect(await ui.find({ type: 'Text', text: /READMEの手順を日本語/ })).toBeDefined()
+    expect((await ui.find({ key: 'card-c1-0' }))?.props.label).toContain('手順にある画像')
+    await ui.unmount()
+  })
+}
+
 test('quiet keeps the card to one line and the alt keys still work', async ($, on) => {
   const { clock, calls, store } = world(on, replies())
   store.set('settings', { mode: 'quiet' })

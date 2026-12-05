@@ -82,6 +82,20 @@ const VAGUE = new Set(['data', 'thing', 'things', 'stuff', 'item', 'items', 'val
   'modes', 'views', 'label', 'labels', 'title', 'titles', 'color', 'colour', 'colors', 'colours', 'theme', 'themes',
   'width', 'height', 'count', 'total', 'link', 'links', 'nodes', 'point', 'points', 'shape', 'shapes', 'layer', 'layers'])
 
+/**
+ * A choice's identity from its label. A label in Latin letters gets its nameKey; one in another script keeps its
+ * letters and digits, so two Japanese labels never share a key.
+ */
+export function labelKey(text: string): string {
+  const letters = text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}\p{M}]+/gu, '')
+  return /[^\P{L}\p{Script=Latin}]/u.test(letters) ? letters : nameKey(text)
+}
+
+/** The card row of a choice the agent marked, by its label: at most 40 characters, never half a character. */
+export function blankRowKey(label: string): string {
+  return Array.from(`blank_${labelKey(label)}`).slice(0, 40).join('')
+}
+
 /** Lowercase, letters and digits only, a plain English plural made singular. */
 export function nameKey(text: string): string {
   const flat = text.normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '')
@@ -136,6 +150,11 @@ const PASCAL = /(?<![\w$])[A-Z][a-z0-9]+[A-Z][\w$]*(?![\w$])/g
 const QUOTED = /(?<![\p{L}\p{N}])(['"‘“`])([^'"‘’“”`\n]{2,40})(['"’”`])(?![\p{L}\p{N}])/gu
 const PROPER = /(?<![\p{L}\p{N}_'’-])(?:\p{Lu}[\p{Ll}\p{N}'’]+|\p{Lu}{2,}\p{Ll}*)(?:\s(?:(?:of|the|de|la|du)\s)?\p{Lu}[\p{Ll}\p{N}'’]+)*(?![\p{L}\p{N}_-])/gu
 const WORD = /(?<![\p{L}\p{N}_'’-])\p{Ll}{5,}(?![\p{L}\p{N}_-])/gu
+
+/** Remove paths and identifiers when measuring the prose around them. */
+export function withoutCodeReferences(text: string): string {
+  return text.replace(PATHISH, ' ').replace(IDENT, ' ').replace(PASCAL, ' ')
+}
 
 /**
  * Claude Code sends a paste it folded in the box ("[Pasted text #1 +5 lines]") inside tags of its own,

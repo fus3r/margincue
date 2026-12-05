@@ -12,13 +12,14 @@ import { Lru } from './lru'
 import { normalize, parseReply } from './parse'
 import { parseProfile } from './profile'
 import { buildPrompt, buildSystem, isTerminated, lastSentenceStart } from './request'
-import { buildSketchPrompt, canSketch, CARD_MAX_TOKENS, CARD_OPTION_TARGET, cycleSelection, deriveCardKind, insertsPinnedArtifact, listsSteps, openChoiceLine, openChoicesBlock, parseCard, parseSketch, rowValue, sameSelection, SKETCH_MAX_TOKENS, STEP_ORDER_KEY, toggleSelection } from './card'
+import { buildSketchPrompt, canSketch, catalogWording, CARD_MAX_TOKENS, CARD_OPTION_TARGET, cycleSelection, deriveCardKind, insertsPinnedArtifact, listsSteps, openChoiceLine, openChoicesBlock, parseCard, parseSketch, rowValue, sameSelection, SKETCH_MAX_TOKENS, STEP_ORDER_KEY, toggleSelection } from './card'
 import type { CardKind, ParsedCard, ParsedRow, ParsedSketch, RowType } from './card'
 import { isHardToUndo } from './hard-to-undo'
 import { auditExpertProfiles, draftExpertProfiles, LEARNED_AFTER, reviewExpertDecisions, scoreChoice } from './review-first'
 import type { ReviewContext, ReviewDecision } from './review-first'
-import { ground, indexVocabulary, nameKey, relatedFolders } from './grounding'
+import { blankRowKey, ground, indexVocabulary, labelKey, relatedFolders } from './grounding'
 import type { GroundIndex, Mention } from './grounding'
+import { draftLanguageHint, draftWordCount, readsLatin } from './draft-text'
 import { detectLenses } from './project'
 import type { ProjectLens } from './project'
 import { DEFAULT_SEND } from './types'
@@ -95,6 +96,8 @@ type CardRow = {
   defaults: number[]
   hardToUndo?: true
   originalOptions?: string[]
+  /** Translated display text. The canonical wording travels with the pick. */
+  localized?: Pick<ParsedRow, 'label' | 'statement' | 'options'>
   unit?: string
   anchor?: string
   /** Repo rows: the file behind each option, attached with the pick. */
@@ -1132,7 +1135,7 @@ export class Core {
   private cardText(text = this.text): boolean {
     // A host that only sees Enter can read short prompts and headings too.
     if (this.readSubmittedPrompt || this.transientDraft) return Boolean(text.trim())
-    return !isHostCommand(text) && wordCount(text) >= CARD_MIN_WORDS
+    return !isHostCommand(text) && draftWordCount(text) >= CARD_MIN_WORDS
   }
 
   private cardAllowed(): boolean {
@@ -1236,16 +1239,25 @@ export class Core {
   private syncRepoRows(): void {
     const card = this.card!
     const rows: CardRow[] = []
+    const japanese = this.language === 'auto' && draftLanguageHint(splitDecisions(this.text).body)?.locale === 'ja'
     for (const mention of this.mentions) {
       const places = mention.status === 'found' ? mention.places ?? [] : []
       if (rows.length >= 2 || places.length < 2 && (mention.status !== 'missing' || !mention.near.length)) continue
-      const key = `${places.length ? 'file' : 'name'}_${nameKey(mention.phrase)}`.slice(0, 40)
+      const key = Array.from(`${places.length ? 'file' : 'name'}_${labelKey(mention.phrase)}`).slice(0, 40).join('')
       if (card.dismissed.has(key)) continue
-      const options = places.length ? places : [...mention.near.map((near) => near.name), 'new, to be added']
+      const label = cutLabel(mention.phrase)
+      const matches = places.length ? places : mention.near.map((near) => near.name)
+      const options = places.length ? matches : [...matches, 'new, to be added']
+      const localized = japanese ? {
+        label,
+        statement: places.length ? `「${mention.phrase}」は {} にある方` : `「${mention.phrase}」は {} を指す`,
+        options: places.length ? matches : [...matches, '新規で追加する名前'],
+      } : undefined
       const old = card.rows.find((row) => row.origin === 'repo' && row.key === key)
-      rows.push(old && sameOptions(old.options, options) ? old : {
-        id: old?.id ?? this.newId(), key, label: cutLabel(mention.phrase), type: 'one',
-        statement: places.length ? `"${mention.phrase}" is the one in {}` : `"${mention.phrase}" is {}`, options,
+      rows.push(old && sameOptions(old.options, options) ? { ...old, localized } : {
+        id: old?.id ?? this.newId(), key, label, type: 'one',
+        statement: places.length ? `"${mention.phrase}" is the one in {}` : `"${mention.phrase}" is {}`,
+        options, localized,
         ...(!places.length && { hints: [...mention.near.map((near) => near.file), ''] }),
         defaults: [], origin: 'repo', picked: null, anchor: mention.phrase,
       })
@@ -1255,7 +1267,7 @@ export class Core {
   }
 
   private scheduleCard(origin: Origin, splice: Splice | null): void {
-    const sentenceEnd = splice !== null && /[.?!\n][)"'”’\]]*[ \t]*$/.test(splice.text)
+    const sentenceEnd = splice !== null && /[.?!。？！\n][)"'”’\]）」』]*[ \t]*$/.test(splice.text)
     const last = this.lastCardAt
     if ((origin !== 'type' || sentenceEnd) && (origin !== 'type' || last === null || this.now - last >= CARD_GAP_MS)) {
       this.fireCard()
@@ -1291,17 +1303,36 @@ export class Core {
     Object.assign(card, { req, reqText: this.text, reqKey: key, reqAt: this.now, buffer: '', partialAt: 0, dirty: false })
     this.lastCardAt = this.now
     this.out.push({ type: 'request', req, kind: 'card', tier: 'cloud', system, prompt, maxTokens: CARD_MAX_TOKENS })
-    this.metric('card-requested', { req, card: card.id, words: wordCount(this.text), mentions: this.mentions.length })
+    this.metric('card-requested', { req, card: card.id, words: draftWordCount(this.text), mentions: this.mentions.length })
+  }
+
+  /**
+   * With `language auto`, the language a card or sketch is written in for a draft that is not in Latin letters
+   * (Japanese, Chinese, Korean, Russian…). A draft in Latin letters keeps the request it had: English, or "the
+   * draft's language" for one that reads as French.
+   */
+  private localizedLanguage(): string | undefined {
+    if (this.language !== 'auto') return undefined
+    const body = splitDecisions(this.text).body
+    if (readsLatin(body)) return undefined
+    const hint = draftLanguageHint(body)
+    return hint ? `in ${hint.name}` : "in the draft's language"
+  }
+
+  /** The language a Latin-letter draft's card is asked in. */
+  private latinLanguage(english: string): string {
+    return this.wordingLanguage() === 'en' ? english : "in the draft's language"
   }
 
   private cardRequest(card: Card): { system: string[]; prompt: string } {
-    const english = this.wordingLanguage() === 'en'
-    const system = [this.assets.cardSystem!
-      .replace('{language}', english ? 'in English, even when the draft is not' : "in the draft's language")
+    const language = this.localizedLanguage()
+    const template = (language ? this.assets.cardAutoSystem : undefined) ?? this.assets.cardSystem!
+    const system = [template
+      .replaceAll('{language}', language ?? this.latinLanguage('in English, even when the draft is not'))
       .replace('{max_option_chars}', String(CARD_OPTION_TARGET))]
     if (this.userLine) system.push(`About the developer: ${this.userLine}`)
     if (this.index?.vocab.map) system.push(`Repository outline (folders with code, most files first):\n${this.index.vocab.map}`)
-    const lenses = this.lensBlocks()
+    const lenses = this.lensBlocks(language !== undefined)
     // The project's profiles are the same for every prompt in it: they sit with the cached system text.
     if (lenses.project) system.push(lenses.project)
     // Live readings bound the draft by keeping its start and end. A one-off reading at Enter takes the expanded text whole.
@@ -1326,6 +1357,7 @@ export class Core {
     if (card.dismissed.size) lines.push(`Dismissed by the user (never raise again): ${[...card.dismissed].join(', ')}`)
     if (this.stateDraft?.directive === 'delegate') lines.push('The user leaves the choices to the agent: reply with the read and kind lines only.')
     if (lenses.draft) lines.push(lenses.draft)
+    if (language) lines.push(`Write all display prose ${language}, including the reading, labels, statements and option wording. Keep the protocol and catalog IDs as written.`)
     return { system, prompt: lines.join('\n') }
   }
 
@@ -1352,7 +1384,8 @@ export class Core {
    * the project (a challenge competes, a paper studies) and sits in the system text; the others in the prompt.
    * Only decisions worth raising at that rigor and at the person's depth are offered, essentials first.
    */
-  private lensBlocks(): { project: string; draft: string } {
+  /** `localized`: the card is asked in the draft's language, so each catalog option carries its ID. */
+  private lensBlocks(localized: boolean): { project: string; draft: string } {
     const language = this.wordingLanguage()
     const tiers = ['essential', 'standard', 'research']
     const block = (profile: string, rigor: Rigor, stakes: string) => {
@@ -1366,10 +1399,12 @@ export class Core {
         if (checked.suppresses(slot) || this.state.instructionSlots.has(slot.id) ||
           slot.requires?.some((fact) => checked.facts.get(fact) !== true) || options.length < 2) return []
         const cue = stateCue({ slot, options }, language, depth)
-        return `${slot.id} | when: ${slot.when} | ${cue.statement} | ${cue.options.map((option) => option.label).join(' | ')}`
+        const choices = cue.options.map(({ id, label }) => localized ? `${id}: ${label}` : label)
+        return `${slot.id} | when: ${slot.when} | ${cue.statement} | ${choices.join(' | ')}`
       }).slice(0, 10)
+      const options = localized ? 'these options, keeping each ID and localizing its wording' : 'these options'
       return lines.length
-        ? `Expert decisions (${profile}${stakes}). When the draft touches one and leaves it open, add it as a row with this exact key, type one and these options:\n${lines.join('\n')}`
+        ? `Expert decisions (${profile}${stakes}). When the draft touches one and leaves it open, add it as a row with this exact key, type one and ${options}:\n${lines.join('\n')}`
         : ''
     }
     const fromProject = new Map(this.projectLenses.map((lens) => [lens.profile, lens]))
@@ -1479,9 +1514,11 @@ export class Core {
       slot.requires?.some((fact) => draft.facts.get(fact) !== true) || options.length < 2 ||
       this.state.resolve(slot.id) || this.state.instructionSlots.has(slot.id)) return null
     const cue = stateCue({ slot, options }, this.wordingLanguage(draft), depth)
+    const localized = this.language === 'auto' ? catalogWording(row, cue.options) : undefined
     return {
       key: slot.id, label: cutLabel(cue.label.toLowerCase()), type: 'one', statement: cue.statement,
       options: cue.options.map((option) => option.label), defaults: [0], origin: 'lens', lens: profile,
+      ...(localized && { localized }),
       ...(row.anchor && { anchor: row.anchor }),
     }
   }
@@ -1647,10 +1684,12 @@ export class Core {
   private rowView(row: CardRow, draft: boolean): CardRowView {
     const span = draft && row.anchor ? resolveAnchor(this.text, row.anchor) : null
     const learned = row.learned && (this.pickedOnly || !sameSelection(row.learned, row.defaults))
+    const { label, statement, options } = row.localized ?? row
     return {
-      id: row.id, key: row.key, label: row.label, type: row.type, statement: row.statement, options: [...row.options],
+      id: row.id, key: row.key, label, type: row.type, statement, options: [...options],
       defaults: [...row.defaults], selected: [...(row.picked ?? row.learned ?? row.defaults)], chosen: row.picked !== null,
-      origin: row.origin, ...(row.unit && { unit: row.unit }), ...(row.lens && { lens: row.lens }),
+      origin: row.origin, ...(row.origin === 'repo' && row.anchor && { repoName: row.anchor }),
+      ...(row.unit && { unit: row.unit }), ...(row.lens && { lens: row.lens }),
       ...(learned && row.picked === null && { learned: true as const }),
       ...(draft && this.defaultIsOpen(row) && { openOnSend: true as const }),
       ...(span && { start: span.start, end: span.end }),
@@ -1692,10 +1731,10 @@ export class Core {
     }
     const req = this.nextReq++
     card.sketch = { ...base, req }
-    const english = this.wordingLanguage() === 'en'
+    const language = this.localizedLanguage() ?? this.latinLanguage('in English')
     this.out.push({
       type: 'request', req, kind: 'sketch', tier: 'cloud', maxTokens: SKETCH_MAX_TOKENS, prompt,
-      system: [system.replace('{language}', english ? 'in English' : "in the draft's language")],
+      system: [system.replace('{language}', language)],
       ...(this.atEnter && { atEnter: true as const }),
     })
     this.metric('sketch-requested', { req, card: card.id })
@@ -1798,7 +1837,7 @@ export class Core {
       }
     }
     const card = this.turnCard
-    const key = `blank_${nameKey(label)}`.slice(0, 40)
+    const key = blankRowKey(label)
     const options = [choice, ...alternatives.filter((alt) => normalize(alt) !== normalize(choice))].slice(0, 5)
     const row = card.rows.find((entry) => entry.key === key)
     if (row) {
@@ -2351,10 +2390,6 @@ function viewCue(cue: Cue, held: boolean): CueView {
   out.provisional = cue.provisional
   out.held = held
   return out
-}
-
-function wordCount(text: string): number {
-  return text.trim() === '' ? 0 : text.trim().split(/\s+/).length
 }
 
 function cutLabel(text: string): string {

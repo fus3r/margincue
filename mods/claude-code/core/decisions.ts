@@ -27,7 +27,7 @@ export function fillStatement(statement: string, option: string): string {
   return statement.slice(0, at) + option + statement.slice(at + 2)
 }
 
-/** One decision as its line: the filled statement, capitalised, ending in a period. */
+/** One decision as its line: the filled statement, capitalised, ending in a period (。 after Chinese or Japanese). */
 export function decisionLine(decision: Decision): string {
   // A sheet item may be a label rather than a question ("Platform"): it then needs a colon before the answer.
   const text = decision.question
@@ -36,7 +36,7 @@ export function decisionLine(decision: Decision): string {
   let line = text.trim().replace(/\s+/g, ' ')
   if (line === '') return line
   line = line.charAt(0).toUpperCase() + line.slice(1)
-  if (!/[.?!]$/.test(line)) line += '.'
+  if (!/[.?!。？！]$/.test(line)) line += /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}][」』）】〕〉》]*$/u.test(line) ? '。' : '.'
   return line
 }
 
@@ -136,9 +136,9 @@ function statementPattern(statement: string, question = false): RegExp {
   const filled = statement.trim().replace(/\s+/g, ' ')
   const escape = (part: string) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ /g, '\\s+')
   // A sheet item is written "question answer" or, for a label, "label: answer" (see decisionLine).
-  if (question) return new RegExp(`^${escape(filled)}:?\\s+.+?[.?!]?$`, 'i')
+  if (question) return new RegExp(`^${escape(filled)}:?\\s+.+?[.?!。？！]?$`, 'i')
   const parts = (filled.includes('{}') ? filled : `${filled} {}`).split('{}')
-  return new RegExp(`^${parts.map(escape).join('.+?')}[.?!]?$`, 'i')
+  return new RegExp(`^${parts.map(escape).join('.+?')}[.?!。？！]?$`, 'i')
 }
 
 /** Whether a user-written item already fills this statement. */

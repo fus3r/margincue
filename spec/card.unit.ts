@@ -14,11 +14,14 @@ const card = await import('../mods/claude-code/core/card')
 const { chapterContext } = await import('../mods/claude-code/core/chapters')
 const { nearExpertDecision, parseExpert } = await import('../mods/claude-code/core/expert')
 const grounding = await import('../mods/claude-code/core/grounding')
+const draftText = await import('../mods/claude-code/core/draft-text')
+const decisions = await import('../mods/claude-code/core/decisions')
 const { ASSETS } = await import('../mods/claude-code/hooks/assets')
 
 const OPEN = '⟦'
 const CLOSE = '⟧'
 const DRAFT = 'Add a CSV export to the orders page for big accounts.'
+const JAPANESE_DRAFT = 'READMEの手順を日本語に直して、スクリーンショットも新しくしてください'
 const READING = [
   'read | You want a CSV download of orders that copes with very large accounts.',
   'kind | change',
@@ -41,6 +44,184 @@ test('a normal typed draft sends the v0.4.31 card request byte for byte', () => 
     assert.ok(request)
     assert.equal(createHash('sha256').update(JSON.stringify(request)).digest('hex'),
       'fdb751b9c493bbeb795f681f33c5f5380affb305ca6f716e3137dd086730cbbf')
+  }
+})
+
+test('the live card counts unspaced drafts in auto and key modes', () => {
+  for (const [text, expected] of [
+    [JAPANESE_DRAFT, 1],
+    ['请重写设置页面的使用说明并更新所有截图。', 1],
+    ['ช่วยปรับปรุงคำแนะนำและอัปเดตภาพหน้าจอในคู่มือ', 1],
+    ['Please fix foo-bar in core.ts', 0],
+    ['Add a CSV export to settings', 1],
+    ['確認して', 0],
+    [`/margincue ${JAPANESE_DRAFT}`, 0],
+  ] as const) {
+    for (const read of ['auto', 'key'] as const) {
+      const core = createCore(ASSETS)
+      core.handle(config({ read }))
+      const typed = core.handle({ type: 'draft', now: 100, text, origin: 'type' })
+      if (read === 'key') assert.deepEqual(requests(typed), [])
+      const triggered = read === 'key' ? core.handle({ type: 'cardRead', now: 1200 })
+        : core.handle({ type: 'timer', now: 1200 })
+      assert.equal(requests([...typed, ...triggered]).filter(({ kind }) => kind === 'card').length, expected, `${read}: ${text}`)
+    }
+  }
+})
+
+test('auto names Japanese for card and sketch requests', () => {
+  const core = createCore(ASSETS)
+  core.handle(config({ language: 'auto', sketch: true, user: 'Maintains a web app.' }))
+  const text = 'ターミナルで日本の祝日を名前と日付の表で表示するツールを作成してください。'
+  const [reading] = requests(core.handle({ type: 'draft', now: 100, text, origin: 'paste' }))
+  assert.equal(reading?.kind, 'card')
+  assert.match(reading!.system[0]!, /Write all display prose in Japanese \(日本語\)/)
+  assert.doesNotMatch(reading!.system[0]!, /starting "You want"/)
+  // The English example stays, framed as format only: without it, options came back packed into one field.
+  assert.match(reading!.system[0]!, /\n\nExample of the format only\. Its prose is in English; write yours in Japanese \(日本語\)\.\nDraft: Add a CSV export/)
+  assert.match(reading!.prompt, /Japanese \(日本語\).*Keep the protocol and catalog IDs as written\.$/)
+  core.handle({ type: 'reply', now: 200, req: reading!.req, done: true, text: [
+    'read | ターミナルに日本の祝日を表示するツールを作ります。',
+    'kind | build',
+  ].join('\n') })
+  const [sketch] = requests(core.handle({ type: 'timer', now: 300 }))
+  assert.equal(sketch?.kind, 'sketch')
+  assert.match(sketch!.system[0]!, /Write the title and the sample in Japanese \(日本語\)\./)
+})
+
+test('auto reads the prose language around quotes and code references', () => {
+  for (const [text, language] of [
+    ['Translate "この手順はどう使えばいいか詳しく教えてください" into Spanish and update the settings guide.', 'English'],
+    ['Translate "この手順はどう使えばいいか詳しく教えてください" to Spanish.', 'English'],
+    ['Build a parser for "この手順はどう使えばいいか詳しく教えてください" and print the tokens.', 'English'],
+    [`Explain why "${JAPANESE_DRAFT}" fails in draftWordCount.`, 'English'],
+    ['README.mdのSetup手順を日本語に直して、TypeScriptのexampleも更新してください', 'Japanese (日本語)'],
+    ['README.mdに「セットアップ手順とスクリーンショット更新」を追加して', 'Japanese (日本語)'],
+    ['src/models/train.pyとevaluate.pyでLightGBMのchurn classifierを学習して、test accuracyをベースラインと比較して', 'Japanese (日本語)'],
+    ['Réécris les instructions du README et corrige le bloc with dans le script.', 'Latin'],
+    ['Traduce la frase 「スクリーンショットも新しくしてください」 al francés y actualiza la guía.', 'Latin'],
+    ['请重写设置页面的使用说明并更新所有截图。', "the draft's language"],
+  ] as const) {
+    const core = createCore(ASSETS)
+    core.handle(config({ language: 'auto' }))
+    const [request] = requests(core.handle({ type: 'draft', now: 100, origin: 'paste', text }))
+    assert.ok(request?.prompt.includes(`<<<\n${text}\n>>>`), text)
+    if (language === 'English') assert.deepEqual(request, englishRequest(text), text)
+    // A draft in Latin letters keeps the request it had before the localized card.
+    else if (language === 'Latin') assert.ok(!request.system[0]!.includes('Write all display prose'), text)
+    else assert.ok(request.system[0]?.includes(`Write all display prose in ${language}.`), text)
+  }
+})
+
+/** The card request `language en` sends for a draft. */
+function englishRequest(text: string, extra: Partial<Extract<Event, { type: 'config' }>> = {}) {
+  const core = createCore(ASSETS)
+  core.handle(config(extra))
+  return requests(core.handle({ type: 'draft', now: 100, origin: 'paste', text })).find(({ kind }) => kind === 'card')
+}
+
+test('auto asks for an English card exactly as language en does when the draft reads as English', () => {
+  for (const text of [
+    DRAFT,
+    'Tune η and λ for the AdamW run and log the β values per epoch.',
+    'Rename 「設定」 to 「環境設定」 in the settings menu and the docs.',
+    'Translate "Bonjour le monde" into English and add it to the greeting page.',
+  ]) {
+    const core = createCore(ASSETS)
+    core.handle(config({ language: 'auto', user: 'Maintains a web app.' }))
+    const [request] = requests(core.handle({ type: 'draft', now: 100, origin: 'paste', text }))
+    assert.deepEqual(request, englishRequest(text, { user: 'Maintains a web app.' }), text)
+    assert.ok(request!.system[0]!.includes('in English, even when the draft is not'), text)
+    assert.ok(!request!.prompt.includes('Write all display prose'), text)
+  }
+  // The project's catalog rows carry option IDs only for a card in another language.
+  const ml = 'Train a churn classifier on the customer data and compare test accuracy with the baseline.'
+  const core = createCore(ASSETS)
+  core.handle(config({ profile: 'ml-research', language: 'auto' }))
+  const [request] = requests(core.handle({ type: 'draft', now: 100, origin: 'paste', text: ml }))
+  assert.match(request!.prompt, /\| group-disjoint holdout \| within-group temporal holdout/)
+  assert.deepEqual(request, englishRequest(ml, { profile: 'ml-research' }))
+})
+
+test('auto keeps the French request of language auto as it was, and localizes drafts in other scripts', () => {
+  // French and the other languages in Latin letters: the card template and its English example as before.
+  const french = 'Ajoute un export CSV à la page des commandes, les gros comptes ont des milliers de commandes.'
+  const core = createCore(ASSETS)
+  core.handle(config({ language: 'auto', sketch: true }))
+  const [card] = requests(core.handle({ type: 'draft', now: 100, origin: 'paste', text: french }))
+  assert.ok(card!.system[0]!.endsWith(ASSETS.cardSystem!.slice(ASSETS.cardSystem!.indexOf('\n\nExample\n'))))
+  assert.ok(card!.system[0]!.includes("Write the read line, labels, statements and options in the draft's language."))
+  assert.ok(!card!.system[0]!.includes('Write all display prose') && !card!.prompt.includes('Write all display prose'))
+  core.handle({ type: 'reply', now: 200, req: card!.req, done: true, text: "read | Tu veux un export CSV des commandes.\nkind | build" })
+  const [sketch] = requests(core.handle({ type: 'timer', now: 300 }))
+  assert.match(sketch!.system[0]!, /in the draft's language\./)
+  for (const [text, language] of [
+    ['Переведи README на английский и обнови все скриншоты в руководстве.', "the draft's language"],
+    ['Fix the typo in the 設定 page heading and the matching menu entry.', "the draft's language"],
+    ['把 settings page 的 export button 改成 primary style，并更新截图', "the draft's language"],
+    ['설정 페이지의 사용 설명서를 다시 작성하고 모든 스크린샷을 업데이트해 주세요', 'Korean (한국어)'],
+  ] as const) {
+    const core = createCore(ASSETS)
+    core.handle(config({ language: 'auto' }))
+    const [request] = requests(core.handle({ type: 'draft', now: 100, origin: 'paste', text }))
+    assert.ok(request!.system[0]!.includes(`Write all display prose in ${language}.`), text)
+    assert.ok(request!.system[0]!.includes(`Example of the format only. Its prose is in English; write yours in ${language}.`), text)
+    assert.ok(request!.prompt.endsWith(`Write all display prose in ${language}, including the reading, labels, statements and option wording. Keep the protocol and catalog IDs as written.`), text)
+  }
+})
+
+test('the language check reads the prose, and words are counted without Intl.Segmenter', () => {
+  for (const [text, latin] of [
+    ['Add a CSV export to the orders page', true],
+    ['Tune η and λ for the AdamW run', true],
+    ['Ajoute un export CSV à la page des commandes', true],
+    ['`npm test` fails', true],
+    ['Rename 「設定」 to 「環境設定」', true],
+    [JAPANESE_DRAFT, false],
+    ['Fix the typo in the 設定 page heading', false],
+    ['설정 페이지를 다시 작성해 주세요', false],
+    ['Переведи README на английский', false],
+  ] as const) assert.equal(draftText.readsLatin(text), latin, text)
+  const rough = draftText.roughSegments('READMEの手順を直して、fooBar 2つ')
+  assert.deepEqual(rough.filter((part) => part.isWordLike).map((part) => part.segment),
+    ['README', 'の', '手', '順', 'を', '直', 'し', 'て', 'fooBar', '2', 'つ'])
+  assert.equal(rough.map((part) => part.segment).join(''), 'READMEの手順を直して、fooBar 2つ')
+})
+
+test('choices the agent marks in Japanese keep a switch each; English keys are unchanged', () => {
+  assert.equal(grounding.blankRowKey('stuck after'), 'blank_stuckafter')
+  assert.equal(grounding.blankRowKey('Team retentions'), 'blank_teamretention')
+  assert.equal(grounding.blankRowKey('Café décor'), 'blank_cafedecor')
+  const core = createCore(ASSETS)
+  core.handle(config())
+  core.handle({ type: 'submit', now: 100, text: JAPANESE_DRAFT })
+  core.handle({ type: 'turnStart', now: 110 })
+  const labels = ['画像の形式', '画像の保存先', 'ＲＥＡＤＭＥの範囲']
+  labels.forEach((label, i) => core.handle({ type: 'blank', now: 200 + i, label, choice: 'A', alternatives: ['B'] }))
+  const rows = core.currentView().card!.rows
+  assert.deepEqual(rows.map((row) => row.label), ['画像の形式', '画像の保存先', 'ｒｅａｄｍｅの範囲'])
+  assert.deepEqual(rows.map((row) => row.key), ['blank_画像の形式', 'blank_画像の保存先', 'blank_readmeの範囲'])
+  assert.equal(Array.from(grounding.blankRowKey('𠮷'.repeat(50))).length, 40)
+})
+
+test('a Japanese sentence end reads the card at once, and decisions end in 。', () => {
+  const core = createCore(ASSETS)
+  core.handle(config())
+  const text = `${JAPANESE_DRAFT}。`
+  const typed = core.handle({ type: 'draft', now: 100, text, origin: 'type', edit: { start: text.length - 1, end: text.length - 1, text: '。' } })
+  assert.equal(requests(typed).filter(({ kind }) => kind === 'card').length, 1)
+  const waiting = createCore(ASSETS)
+  waiting.handle(config())
+  assert.equal(requests(waiting.handle({ type: 'draft', now: 100, text: JAPANESE_DRAFT, origin: 'type', edit: { start: JAPANESE_DRAFT.length - 1, end: JAPANESE_DRAFT.length - 1, text: 'い' } })).length, 0)
+  for (const [statement, option, line] of [
+    ['画像は{}', 'すべて差し替える', '画像はすべて差し替える。'],
+    ['「README」は {} を指す', 'docs/README.md', '「README」は docs/README.md を指す。'],
+    ['対象は{}', '「設定」画面', '対象は「設定」画面。'],
+    ['手順は{}', '書いた順に。', '手順は書いた順に。'],
+    ['Export {}', 'all orders', 'Export all orders.'],
+  ] as const) {
+    assert.equal(decisions.decisionLine({ statement, option }), line)
+    assert.ok(decisions.matchesDecision(statement, line), line)
   }
 })
 
@@ -1146,6 +1327,35 @@ test('expert words bring a profile catalog into the reading, and its decisions k
   assert.equal(row.start, text.indexOf('test accuracy'))
 })
 
+test('localized catalog rows display matched translations and submit the catalog option', () => {
+  for (const [options, translated] of [
+    ['unseen_groups: 顧客ごと | known_groups_later: 時系列順', true],
+    ['known_groups_later：時系列順 | unseen_groups : 顧客ごと', true],
+    ['unseen_groups: 顧客ごと | different_option: 時系列順', false],
+    ['unseen_groups: 顧客ごと | unseen_groups：時系列順', false],
+  ] as const) {
+    const core = createCore(ASSETS)
+    core.handle(config({ profile: 'ml-research', language: 'auto' }))
+    const text = '顧客データを使って解約分類器を学習し、テスト精度をベースラインと比較してください。'
+    const [req] = requests(core.handle({ type: 'draft', now: 100, text, origin: 'paste' }))
+    assert.match(req!.prompt, /unseen_groups: group-disjoint holdout \| known_groups_later: within-group temporal holdout/)
+    const reply = [
+      'read | 解約分類器のテスト精度をベースラインと比較します。',
+      'kind | build',
+      `row | split_strategy | 分割方法 | one | {}で分割する | ${options}`,
+    ].join('\n')
+    core.handle({ type: 'reply', now: 200, req: req!.req, text: reply, done: true })
+    const row = core.currentView().card!.rows[0]!
+    assert.equal(row.origin, 'lens')
+    assert.deepEqual(row.options, translated ? ['顧客ごと', '時系列順'] : ['group-disjoint holdout', 'within-group temporal holdout'])
+    if (translated) assert.equal(row.label, '分割方法')
+    core.handle({ type: 'cardSet', now: 300, row: row.id, option: 1 })
+    const effects = core.handle({ type: 'submit', now: 400, text })
+    assert.deepEqual(effects.find((effect) => effect.type === 'submit')?.decisions, ['Evaluation uses within-group temporal holdout.'])
+    assert.deepEqual(effects.find((effect) => effect.type === 'learn'), { type: 'learn', key: 'split_strategy', label: 'within-group temporal holdout' })
+  }
+})
+
 test('the reader cannot reopen a catalog decision that the draft explicitly settled', () => {
   const core = createCore(ASSETS)
   core.handle(config())
@@ -1379,6 +1589,51 @@ test('a name written as code that the code has in several files asks which one, 
   assert.deepEqual(where('Add a loading skeleton to `page.tsx`.'), [['page.tsx', []]])
   // A plain word never asks: what it may mean is the reading's to raise.
   assert.deepEqual(grounding.ground('Add a footer with the copyright year to the layout.', twins).filter((m) => m.places), [])
+})
+
+test('a Japanese repository choice keeps the original file paths', () => {
+  const core = createCore(ASSETS)
+  core.handle(config({ language: 'auto' }))
+  core.handle({ type: 'vocabulary', vocab: twins.vocab })
+  const text = 'フッターを追加するために`layout.tsx`の画面構成を調べて、必要な変更を提案してください。'
+  core.handle({ type: 'draft', now: 100, text, origin: 'paste' })
+  const row = core.currentView().card!.rows[0]!
+  assert.equal(row.origin, 'repo')
+  assert.equal(row.repoName, 'layout.tsx')
+  assert.equal(row.statement, '「layout.tsx」は {} にある方')
+  assert.deepEqual(row.options, ['app/layout.tsx', 'app/(dashboard)/layout.tsx', 'app/(dashboard)/dashboard/layout.tsx'])
+})
+
+test('repository choices survive Japanese edits and changes in display language', () => {
+  const vocab = grounding.buildVocabulary({
+    files: ['app/layout.tsx', 'src/layout.tsx', 'src/history.ts', 'src/HeaderComponent.tsx'],
+    declarations: 'src/history.ts:1:export const activityRecords\nsrc/HeaderComponent.tsx:2:export function HeaderComponent',
+    names: '',
+  })
+  const japanese = 'HeaderComponentのauditRecordsとlayout.tsxを更新して'
+  const updated = japanese + '、管理者向けの履歴ページに一覧として表示できるように修正してください。'
+  for (const [text, newOption] of [
+    [japanese, '新規で追加する名前'],
+    ['Update the auditRecords and layout.tsx in the app.', 'new, to be added'],
+  ] as const) {
+    const core = createCore(ASSETS)
+    core.handle(config({ language: 'auto', read: 'key' }))
+    core.handle({ type: 'vocabulary', vocab })
+    core.handle({ type: 'draft', now: 100, origin: 'type', text })
+    const findRow = () => core.currentView().card?.rows.find((row) => row.repoName === 'auditRecords')
+    const before = findRow()
+    assert.ok(before)
+    assert.deepEqual(before.options, ['activityRecords', newOption])
+    core.handle({ type: 'cardSet', now: 200, row: before.id, option: 0 })
+    core.handle({ type: 'draft', now: 300, origin: 'type', text: updated })
+    const after = findRow()
+    assert.equal(after?.id, before.id)
+    assert.equal(after?.chosen, true)
+    assert.deepEqual(after?.selected, [0])
+    assert.deepEqual(after?.options, ['activityRecords', '新規で追加する名前'])
+    const submitted = core.handle({ type: 'submit', now: 400, text: updated }).find(({ type }) => type === 'submit')
+    assert.ok(submitted?.decisions.includes('"auditRecords" is activityRecords (src/history.ts).'))
+  }
 })
 
 test('a row asks which file a name in several files means; the pick travels as a decision, never a guess', () => {

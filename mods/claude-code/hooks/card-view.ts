@@ -24,7 +24,7 @@ import { splitDecisions } from '../core/decisions'
 import { closesFrame, tidySketch } from '../core/frame'
 import type { MargincueCard, MargincueReceipt, MargincueRow } from '../types'
 import { reviewOrder } from '../core/review-first'
-import { CARD_KEEP_KEY, CARD_READ_KEY, CHAPTER_DROP_KEY, CHAPTER_KEY, CHAPTER_NEXT_KEY, CHORD_NEXT, CHORD_SWAP, DARK, RECEIPT_DIFF_KEY, cells, segmentsWidth, text, truncate, wrapLines } from './segments'
+import { breakableWords, CARD_KEEP_KEY, CARD_READ_KEY, CHAPTER_DROP_KEY, CHAPTER_KEY, CHAPTER_NEXT_KEY, CHORD_NEXT, CHORD_SWAP, DARK, RECEIPT_DIFF_KEY, cells, segmentsWidth, text, truncate, wrapLines } from './segments'
 import type { Color, Palette, Segment, Style } from './segments'
 
 type Button = Extract<Segment, { kind: 'button' }>
@@ -356,7 +356,7 @@ export function labelParts(label: string, room: number): string[] {
   if (cells(label) <= width) return [label]
   const out: string[] = []
   let line = ''
-  for (const word of label.split(/\s+/).filter(Boolean)) {
+  for (const { word, gap } of breakableWords(label)) {
     let rest = word
     while (cells(rest) > width) {
       if (line) out.push(line)
@@ -370,7 +370,7 @@ export function labelParts(label: string, room: number): string[] {
       rest = rest.slice(piece.length)
     }
     if (!rest) continue
-    const next = line ? `${line} ${rest}` : rest
+    const next = line ? line + gap + rest : rest
     if (cells(next) <= width) line = next
     else {
       out.push(line)
@@ -706,5 +706,49 @@ export function layoutSent(sent: Sent, columns: number, P: Palette = DARK): Line
   for (const line of sent.decisions) item(text('✓', { color: 'success' }), line)
   for (const line of sent.refs) item(text('⌁', { color: P.accent }), line, { dim: true })
   if (sent.sketch) item(text('▣', { color: P.accent }), `${sent.sketch.title} (${sent.sketch.lines} line${sent.sketch.lines === 1 ? '' : 's'})`, { dim: true })
+  return out
+}
+
+/**
+ * The preview as a picture: the sketch's lines in a monospaced face on a panel of its own, scaled to the card's
+ * width, so a line never wraps and the box drawing keeps its shape. The panel's colours follow the system's scheme.
+ */
+export function sketchSvg(lines: readonly string[]): { source: string; height: number } {
+  const CHAR = 7.2
+  const LINE = 16
+  const PAD = 12
+  const width = Math.ceil(Math.max(20, ...lines.map(cells)) * CHAR + PAD * 2)
+  const height = lines.length * LINE + PAD * 2 - 4
+  const esc = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  // A wide character (Chinese, Japanese, emoji) takes two cells in a terminal but less than two characters' width in
+  // a font. A sketch with one puts every run of text at its own cell, so the frame's edges stay straight.
+  const wide = lines.some((line) => cells(line) !== [...line].length)
+  const x = (cell: number) => Math.round((PAD + cell * CHAR) * 10) / 10
+  const runs = (line: string) => cellRuns(line).filter((run) => run.text.trim()).map((run) => run.wide || run.cells === 1
+    ? `<tspan x="${x(run.at)}">${esc(run.text)}</tspan>`
+    : `<tspan x="${x(run.at)}" textLength="${Math.round(run.cells * CHAR * 10) / 10}" lengthAdjust="spacingAndGlyphs">${esc(run.text)}</tspan>`).join('')
+  const rows = lines.map((line, i) => wide
+    ? `<text y="${PAD + 12 + i * LINE}" xml:space="preserve">${runs(line)}</text>`
+    : `<text x="${PAD}" y="${PAD + 12 + i * LINE}" xml:space="preserve">${esc(line)}</text>`).join('')
+  const source = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}">` +
+    '<style>rect{fill:#f4f3ef;stroke:#e2e0da}text{font:12px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;fill:#3d3b36}' +
+    '@media (prefers-color-scheme:dark){rect{fill:#262624;stroke:#3a3936}text{fill:#d6d4cd}}</style>' +
+    `<rect x="0.5" y="0.5" width="${width - 1}" height="${height - 1}" rx="8"/>${rows}</svg>`
+  return { source, height }
+}
+
+/** A line as runs that start at known cells: each wide character alone, narrow text together. */
+function cellRuns(line: string): { at: number; cells: number; text: string; wide: boolean }[] {
+  const out: { at: number; cells: number; text: string; wide: boolean }[] = []
+  let at = 0
+  for (const ch of line) {
+    const width = cells(ch)
+    const last = out.at(-1)
+    if (width === 1 && last && !last.wide) {
+      last.text += ch
+      last.cells++
+    } else out.push({ at, cells: width, text: ch, wide: width > 1 })
+    at += width
+  }
   return out
 }

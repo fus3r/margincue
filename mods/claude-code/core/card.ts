@@ -77,6 +77,21 @@ export function parseCard(reply: string): ParsedCard {
   return { read, kind, rows }
 }
 
+/** Match localized wording to the catalog's option order by ID. */
+export function catalogWording(row: ParsedRow, choices: readonly { id: string }[]):
+  Pick<ParsedRow, 'label' | 'statement' | 'options'> | undefined {
+  if (row.type !== 'one' || row.options.length !== choices.length) return
+  const wording = new Map<string, string>()
+  for (const value of row.options) {
+    const match = /^([a-z0-9_]+)\s*[:：]\s*(.+)$/i.exec(value)
+    if (!match) return
+    wording.set(match[1]!.toLowerCase(), match[2]!.trim())
+  }
+  const options = choices.map(({ id }) => wording.get(id) ?? '')
+  if (!options.every(Boolean) || new Set(options.map(normalize)).size !== choices.length) return
+  return { label: row.label, statement: row.statement, options }
+}
+
 function parseRow(fields: string[]): ParsedRow | null {
   let rest = [...fields]
   let anchor: string | undefined

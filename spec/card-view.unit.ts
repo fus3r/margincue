@@ -5,7 +5,8 @@ import './ts-resolve.ts'
 import type { MargincueBand, MargincueCard, MargincueRow } from '../mods/claude-code/types'
 
 const { layoutBandRows, segmentsWidth, cells, tidySketch, DARK, LIGHT, paletteFor } = await import('../mods/claude-code/hooks/band')
-const { layoutCard, layoutReceipt, layoutSent, splitSent } = await import('../mods/claude-code/hooks/card-view')
+const { labelParts, layoutCard, layoutReceipt, layoutSent, sketchSvg, splitSent } = await import('../mods/claude-code/hooks/card-view')
+const { breakableWords, wrapLines } = await import('../mods/claude-code/hooks/segments')
 const { parseCard, parseSketch } = await import('../mods/claude-code/core/card')
 const { scoreChoice } = await import('../mods/claude-code/core/review-first')
 const { createCore } = await import('../mods/claude-code/core/index')
@@ -63,6 +64,22 @@ const plain = (line: Seg[]) => line.map((s) => s.kind === 'text' ? s.text : s.ki
 // Claude Code's plain Button prints the hotkey before the face or label.
 const chapterPlain = (line: Seg[]) => plain(line.map((s) => s.kind === 'button' && s.action.type === 'chapter' && s.hotkey
   ? { ...s, face: `${s.hotkey}: ${s.face ?? s.label}` } : s))
+
+test('a Japanese reading wraps across terminal lines without losing text or adding spaces', () => {
+  const reading = 'README.mdの手順を日本語に訳し、スクリーンショットも撮り直してエージェントが更新します。'
+  const japanese = {
+    ...CARD, read: reading, mentions: [], sketch: undefined,
+    rows: [row('scope', '範囲', ['手順だけ', '全文'], [0])],
+  }
+  for (const width of [80, 100]) {
+    const layout = layoutCard(japanese, width, 18, { chords: true, extra: [] })
+    assert.ok(layout.every((line) => segmentsWidth(line) <= width))
+    const displayed = layout.flatMap((line) => line.flatMap((segment) =>
+      segment.kind === 'text' && segment.text.trim() && reading.includes(segment.text) ? [segment.text] : []))
+    assert.ok(displayed.length > 1)
+    assert.equal(displayed.join(''), reading)
+  }
+})
 
 test('every level of every chapter fits the terminal widths and can be read in full', () => {
   const base: MargincueCard = { ...CARD, read: null, focus: null, rows: [], mentions: [], sketch: undefined }
@@ -469,4 +486,39 @@ test('a sketch line the model left open is closed with the rest of its frame', (
   const tidy = tidySketch(['┌──────────┐', '│ Reports  │', '│ Team owners  [Download CSV]', '└──────────┘'])
   assert.deepEqual(tidy.map((line) => line.at(-1)), ['┐', '│', '│', '┘'])
   assert.equal(new Set(tidy.map((line) => [...line].length)).size, 1)
+})
+
+test('Japanese and Chinese lines never start with a closing mark nor end with an opening one', () => {
+  for (const value of [
+    'READMEの手順を日本語に訳し、スクリーンショットも撮り直します。「設定」画面（settings）の画像もすべて差し替えます。',
+    '把登录页面的错误提示改得更清楚，并允许设置锁定次数。「锁定」以后（30分钟）自动解锁！',
+  ]) {
+    for (let width = 12; width <= 80; width++) {
+      const lines = wrapLines(value, width, width, 99)
+      assert.equal(lines.join('').replace(/\s/g, ''), value.replace(/\s/g, ''), `width ${width}`)
+      assert.ok(lines.every((line) => cells(line) <= width), `width ${width}`)
+      assert.ok(lines.every((line, i) => !i || !/^[、。，！）」』]/.test(line)), `width ${width}: ${lines.join(' / ')}`)
+      assert.ok(lines.slice(0, -1).every((line) => !/[（「『]$/.test(line)), `width ${width}: ${lines.join(' / ')}`)
+    }
+  }
+  // Spaced text is cut into words exactly as before.
+  assert.deepEqual(breakableWords('Add a  CSV export'), ['Add', 'a', 'CSV', 'export'].map((word) => ({ word, gap: ' ' })))
+  // A long Japanese label breaks between words rather than inside one.
+  assert.deepEqual(labelParts('ロックアウト回数', 14), ['ロックアウト', '回数'])
+  assert.deepEqual(labelParts('build on the repo', 8), ['build on', 'the repo'])
+})
+
+test('a sketch picture keeps its frame straight when the sketch has wide characters', () => {
+  const english = tidySketch(['┌────────────┐', '│ Setup steps │', '│ 1. Clone    │', '└────────────┘'])
+  // Narrow sketches are drawn exactly as before (the v0.4.33 builder's output).
+  assert.equal(createHash('sha256').update(sketchSvg(english).source).digest('hex').slice(0, 16), '22df54f8e38210ce')
+  const japanese = tidySketch(['┌──────────────────────┐', '│ セットアップ手順      │', '│ 1. npm install を実行 │', '│ [設定画面]            │', '└──────────────────────┘', '設定画面のスクリーンショットを撮り直します'])
+  const { source } = sketchSvg(japanese)
+  const width = Number(/width="(\d+)"/.exec(source)![1])
+  assert.ok(width >= Math.max(...japanese.map(cells)) * 7.2 + 24, 'the picture is as wide as the widest line in cells')
+  // Every framed line puts its right edge at the same cell.
+  const edges = [...source.matchAll(/<text y="(\d+)"[^>]*>(.*?)<\/text>/g)].slice(0, 5).map(([, , runs]) =>
+    [...runs!.matchAll(/<tspan x="([\d.]+)"(?: textLength="([\d.]+)")?[^>]*>([^<]*)<\/tspan>/g)].at(-1)!)
+    .map(([, x, length]) => Math.round((Number(x) + Number(length ?? 7.2)) * 10) / 10)
+  assert.equal(new Set(edges).size, 1, edges.join(', '))
 })

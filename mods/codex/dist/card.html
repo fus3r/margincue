@@ -284,7 +284,7 @@
   var DEFAULT_SEND = "open";
 
   // src/version.ts
-  var VERSION = "0.4.33";
+  var VERSION = "0.4.34";
 
   // src/widget-bridge.ts
   var legacy = () => window.openai;
@@ -399,7 +399,7 @@
     let line = text.trim().replace(/\s+/g, " ");
     if (line === "") return line;
     line = line.charAt(0).toUpperCase() + line.slice(1);
-    if (!/[.?!]$/.test(line)) line += ".";
+    if (!/[.?!。？！]$/.test(line)) line += /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}][」』）】〕〉》]*$/u.test(line) ? "\u3002" : ".";
     return line;
   }
 

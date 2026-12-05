@@ -63,7 +63,7 @@ Run `/margincue review [profile]` to find up to two consequential choices your d
 
 ## Settings
 
-`/margincue mode auto|on|quiet|off` controls when the card runs. Quiet keeps it to one line. `/margincue card on|off` switches the card. `/margincue read auto|key` reads as you type (default) or waits for `ctrl+x tab`, then `c`. `/margincue sketch on|off`, `/margincue refs on|off` and `/margincue blanks on|off` switch the sketch, the `Where things are` line and the choice marks. Use `/margincue language en|auto`, `/margincue profile <name>`, `/margincue depth essentials|standard|research` and `/margincue review [profile]` to control the review.
+`/margincue mode auto|on|quiet|off` controls when the card runs. Quiet keeps it to one line. `/margincue card on|off` switches the card. `/margincue read auto|key` reads as you type (default) or waits for `ctrl+x tab`, then `c`. `/margincue sketch on|off`, `/margincue refs on|off` and `/margincue blanks on|off` switch the sketch, the `Where things are` line and the choice marks. `/margincue language en|auto` writes the card in English (default) or in the draft's own language, such as Japanese, Chinese or Korean. Use `/margincue profile <name>`, `/margincue depth essentials|standard|research` and `/margincue review [profile]` to control the review.
 
 `/margincue send open|all|picked` sets what goes with the prompt. Every mode sends your picks, saved decisions and written step order.
 
